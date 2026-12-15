@@ -791,9 +791,7 @@ def strings_value(path, key):
 def label_state(app):
     state = []
     for path in strings_files(app):
-        value = strings_value(path, LABEL_KEY)
-        if value is not None:
-            state.append((path, value))
+        state.append((path, strings_value(path, LABEL_KEY)))
     return state
 
 
@@ -805,16 +803,18 @@ def set_label_placeholder(app, version, build, write=True):
     if write and pending:
         bak_dir = os.path.join(backup_path(version, build), "l10n")
         os.makedirs(bak_dir, exist_ok=True)
-        for path, _value in pending:
+        for path, value in pending:
             lproj = os.path.basename(os.path.dirname(path))
             dst = os.path.join(bak_dir, lproj + ".strings")
             if not os.path.exists(dst):
                 shutil.copy2(path, dst)
-            res = subprocess.run(["plutil", "-replace", LABEL_KEY,
+            action = "-replace" if value is not None else "-insert"
+            res = subprocess.run(["plutil", action, LABEL_KEY,
                                   "-string", LABEL_PLACEHOLDER, path],
                                  capture_output=True, text=True)
             if res.returncode != 0:
-                raise PatchError("plutil -replace failed on %s: %s" % (path, res.stderr.strip()))
+                raise PatchError("plutil %s failed on %s: %s"
+                                 % (action, path, res.stderr.strip()))
     return state, len(pending)
 
 
