@@ -942,7 +942,7 @@ def main():
         mode = "revert"
     elif "--list" in args:
         mode = "list"
-    keep_label = "--keep-label" in args
+    keep_label = True
     app = arg_value("--app") or os.environ.get("GLANCE_TARGET_APP")
     feed_url = arg_value("--feed-url") or MAX_APPCAST_URL
     sparkle_key = arg_value("--sparkle-public-key")
@@ -1017,7 +1017,7 @@ def main():
             print("  plist    %-28s Sparkle SUFeedURL (%s)"
                   % ("done" if feed_ok else "todo", feed))
             state, pending = set_label_placeholder(app, version, build, write=False)
-            if state:
+            if not keep_label and state:
                 print("  l10n     %-28s label (%d locales, %d pending)"
                       % ("done" if pending == 0 else "todo", len(state), pending))
             print("summary  : %d done, %d todo" % (done, todo))
@@ -1050,12 +1050,9 @@ def main():
         print("  plist    %-28s Sparkle SUFeedURL (%s)"
               % ("done" if feed_ok else "todo", feed))
         state, pending = set_label_placeholder(app, version, build, write=False)
-        if state:
-            if keep_label:
-                print("  l10n     %-28s label kept (%d locales)" % ("skipped", len(state)))
-            else:
-                print("  l10n     %-28s label (%d locales, %d pending)"
-                      % ("done" if pending == 0 else "todo", len(state), pending))
+        if not keep_label and state:
+            print("  l10n     %-28s label (%d locales, %d pending)"
+                  % ("done" if pending == 0 else "todo", len(state), pending))
 
         if mode == "list":
             return
