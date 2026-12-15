@@ -1,8 +1,8 @@
 name: sync
 
 # Upstream release watch + build + Sparkle feed.
-# Set repository variable UPSTREAM_REPO to owner/repo and repository secret
-# SPARKLE_ED_PRIVATE_KEY to the Ed25519 PEM used by keys.py.
+# Set repository secrets UPSTREAM_REPO (owner/repo) and
+# SPARKLE_ED_PRIVATE_KEY (Ed25519 PEM used by keys.py).
 
 on:
   schedule:
@@ -26,7 +26,7 @@ permissions:
   contents: write
 
 env:
-  UPSTREAM: ${{ vars.UPSTREAM_REPO }}
+  UPSTREAM: ${{ secrets.UPSTREAM_REPO }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
