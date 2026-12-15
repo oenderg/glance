@@ -376,6 +376,46 @@ class Resolver:
         self.add(h, old, new, "entry point -> 1", "entry")
         return h
 
+    # -- rule: menu state --------------------------------------------------
+    def resolve_menu_state(self):
+        rule = "menu state"
+        if self.verdict_off is None:
+            raise PatchError("%s: entry point offset not resolved yet" % rule)
+        deq_rel = self.verdict_off - self.toff
+        cands = []
+        for o in range(0, self.tsize - 12, 4):
+            w = u32(self.text, o)
+            # tbz wR, #0, pc+12 ; mov wR, #0 ; b ...
+            if (w & 0x7F000000) != 0x36000000:       # TBZ (32-bit)
+                continue
+            if ((w >> 19) & 0x3F) != 0:              # bit 0
+                continue
+            if ((w >> 5) & 0x3FFF) != 3:             # target = pc + 12
+                continue
+            reg = w & 31
+            if u32(self.text, o + 4) != (0x52800000 | reg):   # mov wR,#0
+                continue
+            if not is_b(u32(self.text, o + 8)):
+                continue
+            near_deq = False
+            for k in range(max(0, o - 0x60), o, 4):
+                wk = u32(self.text, k)
+                if is_bl(wk):
+                    imm = wk & 0x03FFFFFF
+                    if imm & 0x02000000:
+                        imm -= 0x04000000
+                    if k + (imm << 2) == deq_rel:
+                        near_deq = True
+                        break
+            if near_deq:
+                cands.append(o)
+        o = self.expect_one(cands, rule)
+        old = self.text[o:o + 4]
+        new = w2b(0x14000003)                        # b pc+12
+        self.add(o, old, new,
+                 "menu state: keep active comparison branch", "menu")
+        return o
+
     # -- rule: setters -----------------------------------------------------
     def resolve_setters(self):
         rule = "setter rules"
@@ -711,6 +751,7 @@ class Resolver:
     # ---------------------------------------------------------------------
     def resolve_all(self):
         verdict_off = self.resolve_verdict()
+        self.resolve_menu_state()
         self.resolve_setters()
         self.resolve_closures()
         self.resolve_init_store()
