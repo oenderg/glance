@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Glance</title>
+    <description>Automated macOS builds.</description>
+    <language>en</language>
+    <item>
+      <title>5.4.1</title>
+      <pubDate>Tue, 15 Dec 2026 08:27:20 GMT</pubDate>
+      <sparkle:version>54986</sparkle:version>
+      <sparkle:shortVersionString>5.4.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.3</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/oenderg/glance/releases/download/v5.4.1/Glance-5.4.1.dmg"
+                 length="43746766"
+                 type="application/octet-stream"
+                 sparkle:edSignature="K6D5QjI+3lvU3W8RZU17hoIM2dUtuzT/NkrZo6E50Zv1RqehifF98sLQMX9QfW1bRtlMpSEnpAF3ZBdqhukaCQ==" />
+    </item>
+  </channel>
+</rss>
