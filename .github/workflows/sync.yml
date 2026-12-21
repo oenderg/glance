@@ -44,9 +44,9 @@ jobs:
           version="${{ inputs.version }}"
           if [ -z "$version" ]; then
             tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
-            version="${tag#v}"
+            version="${tag#[vV]}"
           else
-            version="${version#v}"
+            version="${version#[vV]}"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "${{ inputs.force }}" != "true" ] && gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

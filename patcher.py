@@ -1,55 +1,34 @@
 #!/usr/bin/env python3
-# ---------------------------------------------------------------------------
-#  Glance anchor resolver - no fixed build offsets
-#
-#  Sites are located from instruction patterns and structural anchors rather
-#  than fixed addresses, and checked before anything is written.  A missing
-#  or ambiguous anchor aborts with the rule name.
-# ---------------------------------------------------------------------------
 """
-Glance anchor resolver
-======================
+Glance
+======
 
-No fixed offsets.  Sites are resolved from the arm64 slice of the binary using
-instruction-shape and structural anchors, plus ObjC metadata for field offsets.
-
-Usage
------
     python3 patcher.py --app <bundle> --dry-run
     python3 patcher.py --app <bundle>
     python3 patcher.py --app <bundle> --verify
     python3 patcher.py --app <bundle> --revert
     python3 patcher.py --app <bundle> --list
-    ... --feed-url URL                 # point Sparkle at our own feed
-    ... --sparkle-public-key BASE64    # replace SUPublicEDKey with our EdDSA key
-
---app is required (or set GLANCE_TARGET_APP).
-For --verify the reference is the backup made by the previous run,
-~/Library/Application Support/GlanceBackups/<ver>-<build>/
-(override the root with GLANCE_BACKUP_ROOT).  Use --dry-run on a bundle to
-inspect it without writing.
+    ... --feed-url URL
+    ... --sparkle-public-key BASE64
 """
 
-import json
 import os
 import plistlib
 import re
-import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 BACKUP_ROOT = os.environ.get(
     "GLANCE_BACKUP_ROOT",
     os.path.expanduser("~/Library/Application Support/GlanceBackups"),
 )
 ARM64_CPU = 0x0100000C
-SLICE_VA_BASE = 0x100000000          # arm64 slice starts at vmaddr 0x100000000
+SLICE_VA_BASE = 0x100000000
 BACKUP_BINARY = "app-binary"
 INFO_PLIST = "Contents/Info.plist"
 MAX_APPCAST_URL = "https://127.0.0.1:1/appcast.xml"
-LABEL_KEY = "Get %@ Pro"
-LABEL_PLACEHOLDER = " "
 
 NOP = 0xD503201F
 
@@ -181,8 +160,14 @@ class MachO:
         with open(path, "rb") as fh:
             self.raw = fh.read()
         self.slice, self.slice_file_off = unpack_arm64_slice(self.raw)
-        self.text_off, self.text_size, self.text_va = self._find_text()
+        if len(self.slice) < 32 or struct.unpack_from("<I", self.slice, 0)[0] != 0xFEEDFACF:
+            raise PatchError("arm64 slice is not a 64-bit Mach-O")
         self.sections = self._sections()
+        text_matches = [(addr, size, off) for seg, sect, addr, size, off in self.sections
+                        if seg == "__TEXT" and sect == "__text"]
+        if len(text_matches) != 1:
+            raise PatchError("expected one __TEXT,__text section in arm64 slice")
+        self.text_va, self.text_size, self.text_off = text_matches[0]
         self.text = self.slice[self.text_off:self.text_off + self.text_size]
         self.va_base = self.text_va - self.text_off
         if self.va_base != SLICE_VA_BASE:
@@ -195,7 +180,7 @@ class MachO:
         p = 32
         for _ in range(ncmds):
             cmd, cmdsize = struct.unpack_from("<II", sl, p)
-            if cmd == 0x19:  # LC_SEGMENT_64
+            if cmd == 0x19:
                 nsects = struct.unpack_from("<I", sl, p + 64)[0]
                 q = p + 72
                 for _ in range(nsects):
@@ -208,33 +193,8 @@ class MachO:
             p += cmdsize
         return out
 
-    def _find_text(self):
-        sl = self.slice
-        if len(sl) < 32 or struct.unpack_from("<I", sl, 0)[0] != 0xFEEDFACF:
-            raise PatchError("arm64 slice is not a 64-bit Mach-O")
-        ncmds = struct.unpack_from("<I", sl, 16)[0]
-        p = 32
-        for _ in range(ncmds):
-            cmd, cmdsize = struct.unpack_from("<II", sl, p)
-            if cmd == 0x19:  # LC_SEGMENT_64
-                nsects = struct.unpack_from("<I", sl, p + 64)[0]
-                q = p + 72
-                for _ in range(nsects):
-                    sectname = sl[q:q + 16].split(b"\0")[0]
-                    if sectname == b"__text":
-                        addr, size = struct.unpack_from("<QQ", sl, q + 32)
-                        off = struct.unpack_from("<I", sl, q + 48)[0]
-                        return off, size, addr
-                    q += 80
-            p += cmdsize
-        raise PatchError("no __TEXT,__text section in arm64 slice")
-
     def va(self, slice_off):
         return self.va_base + slice_off
-
-    def resolve_slice(self, off):
-        """slice-relative offset -> slice bytes offset"""
-        return off
 
 
 def app_version(app):
@@ -716,37 +676,31 @@ class Resolver:
             raise PatchError("%s: only %d helper calls in body (expected >= 10)"
                              % (rule, verdict_calls))
 
-    # -- rule: layout ------------------------------------------------------
     def resolve_capsule(self):
         rule = "layout rule"
         pat = bytes.fromhex(
             "e40300aae50301aaa8c301d12007e8d2010080520206e8d203008052")
         hits = find_aligned(self.text, pat)
-        if not hits:
-            raise PatchError("%s: anchor not found" % rule)
-        # Two identical layout blocks exist in __text; the intended one is
-        # the first in both 5.3.3 and 5.4.1.
+        if len(hits) != 2:
+            raise PatchError("%s: expected 2 matches, found %d" % (rule, len(hits)))
         h = hits[0]
         self.add(h + 12, bytes.fromhex("2007e8d2"), w2b(mov_x_zero(0)),
                  "layout: width 25.0 -> 0", "layout")
         self.add(h + 20, bytes.fromhex("0206e8d2"), w2b(mov_x_zero(2)),
                  "layout: height 16.0 -> 0", "layout")
 
-    # -- rule: string literal ----------------------------------------------
     def resolve_sentry(self):
-        rule = "Sentry DSN"
+        rule = "r-dsn"
         pat = re.compile(rb"https://[0-9a-fA-F]{32}@o[0-9]+\.ingest\.sentry\.io/[0-9]+")
         matches = list(pat.finditer(self.m.slice))
         if not matches:
-            print("  note     : no Sentry DSN literal found - skipping (crash reporting already off?)")
             return
         if len(matches) > 1:
-            raise PatchError("%s: %d DSN literals found (ambiguous)" % (rule, len(matches)))
+            raise PatchError("%s: %d matches (ambiguous)" % (rule, len(matches)))
         m = matches[0]
         old = m.group(0)
         new = b"\0" * len(old)
-        self.sites.append(Site(m.start(), old, new,
-                               "Sentry DSN -> empty (crash reporting off)", "sentry"))
+        self.sites.append(Site(m.start(), old, new, "dsn -> empty", "dsn"))
 
     # ---------------------------------------------------------------------
     def resolve_all(self):
@@ -803,77 +757,7 @@ def neutralize_appcast(app, feed_url=MAX_APPCAST_URL, public_key=None):
     return True
 
 
-def strings_files(app):
-    res = os.path.join(app, "Contents", "Resources")
-    out = []
-    try:
-        names = sorted(os.listdir(res))
-    except OSError:
-        return out
-    for name in names:
-        if name.endswith(".lproj"):
-            path = os.path.join(res, name, "Localizable.strings")
-            if os.path.exists(path):
-                out.append(path)
-    return out
-
-
-def strings_value(path, key):
-    res = subprocess.run(["plutil", "-convert", "json", "-o", "-", path],
-                         capture_output=True)
-    if res.returncode != 0:
-        return None
-    try:
-        return json.loads(res.stdout.decode("utf-8", "replace")).get(key)
-    except ValueError:
-        return None
-
-
-def label_state(app):
-    state = []
-    for path in strings_files(app):
-        state.append((path, strings_value(path, LABEL_KEY)))
-    return state
-
-
-def set_label_placeholder(app, version, build, write=True):
-    state = label_state(app)
-    if not state:
-        return state, 0
-    pending = [(path, value) for path, value in state if value != LABEL_PLACEHOLDER]
-    if write and pending:
-        bak_dir = os.path.join(backup_path(version, build), "l10n")
-        os.makedirs(bak_dir, exist_ok=True)
-        for path, value in pending:
-            lproj = os.path.basename(os.path.dirname(path))
-            dst = os.path.join(bak_dir, lproj + ".strings")
-            if not os.path.exists(dst):
-                shutil.copy2(path, dst)
-            action = "-replace" if value is not None else "-insert"
-            res = subprocess.run(["plutil", action, LABEL_KEY,
-                                  "-string", LABEL_PLACEHOLDER, path],
-                                 capture_output=True, text=True)
-            if res.returncode != 0:
-                raise PatchError("plutil %s failed on %s: %s"
-                                 % (action, path, res.stderr.strip()))
-    return state, len(pending)
-
-
-def restore_label(app, version, build):
-    bak_dir = os.path.join(backup_path(version, build), "l10n")
-    if not os.path.isdir(bak_dir):
-        return 0
-    restored = 0
-    for path in strings_files(app):
-        lproj = os.path.basename(os.path.dirname(path))
-        src = os.path.join(bak_dir, lproj + ".strings")
-        if os.path.exists(src):
-            shutil.copy2(src, path)
-            restored += 1
-    return restored
-
-
-def ensure_backup(app, version, build):
+def ensure_backup(app, version, build, entitlements=None):
     dst_dir = backup_path(version, build)
     os.makedirs(dst_dir, exist_ok=True)
     src_paths = ((binary_path(app), BACKUP_BINARY),
@@ -884,8 +768,34 @@ def ensure_backup(app, version, build):
             continue
         with open(src_path, "rb") as src, open(dst, "wb") as dst_fh:
             dst_fh.write(src.read())
+    ent_dst = os.path.join(dst_dir, "entitlements.plist")
+    if entitlements and not os.path.exists(ent_dst):
+        with open(ent_dst, "wb") as fh:
+            plistlib.dump(entitlements, fh, fmt=plistlib.FMT_XML)
     print("backup   : %s" % dst_dir)
     return dst_dir
+
+
+def get_entitlements(app):
+    res = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", app],
+                         capture_output=True, text=True)
+    text = res.stdout + "\n" + res.stderr
+    idx = text.find("<?xml")
+    if idx < 0:
+        return None
+    try:
+        return plistlib.loads(text[idx:].strip().encode())
+    except Exception:
+        return None
+
+
+def write_entitlements_file(entitlements, directory):
+    if not entitlements:
+        return None
+    path = os.path.join(directory, "entitlements.plist")
+    with open(path, "wb") as fh:
+        plistlib.dump(entitlements, fh, fmt=plistlib.FMT_XML)
+    return path
 
 
 def app_running(app):
@@ -895,11 +805,14 @@ def app_running(app):
     return bool(res.stdout.strip())
 
 
-def sign(app):
+def sign(app, entitlements_path=None):
     subprocess.run(["xattr", "-cr", app], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    res = subprocess.run(["codesign", "-f", "-s", "-", app],
-                         capture_output=True, text=True)
+    cmd = ["codesign", "-f", "-s", "-"]
+    if entitlements_path:
+        cmd += ["--entitlements", entitlements_path]
+    cmd.append(app)
+    res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         raise PatchError("codesign failed:\n" + res.stderr.strip())
 
@@ -942,7 +855,6 @@ def main():
         mode = "revert"
     elif "--list" in args:
         mode = "list"
-    keep_label = True
     app = arg_value("--app") or os.environ.get("GLANCE_TARGET_APP")
     feed_url = arg_value("--feed-url") or MAX_APPCAST_URL
     sparkle_key = arg_value("--sparkle-public-key")
@@ -970,16 +882,12 @@ def main():
                 with open(bak_info, "rb") as src, \
                         open(os.path.join(app, INFO_PLIST), "wb") as dst:
                     dst.write(src.read())
-            restored = restore_label(app, version, build)
-            sign(app)
+            ent_path = os.path.join(bak_dir, "entitlements.plist")
+            sign(app, ent_path if os.path.exists(ent_path) else None)
             print("reverted : original binary + Info.plist restored and re-signed")
-            if restored:
-                print("           %d localisation file(s) restored" % restored)
             return
 
         if mode in ("verify", "list"):
-            # Resolve against the backup when we have one; a modified binary
-            # no longer contains the original anchor instructions.
             bak_dir = backup_path(version, build)
             ref_path = read_binary(app)
             ref_file = os.path.join(bak_dir, BACKUP_BINARY)
@@ -1014,28 +922,17 @@ def main():
                 print("  0x%08X  %-28s %s" % (s.off, state, s.label))
             feed, pubkey = appcast_state(app)
             feed_ok = (feed == feed_url) and (sparkle_key is None or pubkey == sparkle_key)
-            print("  plist    %-28s Sparkle SUFeedURL (%s)"
+            print("  plist    %-28s SUFeedURL (%s)"
                   % ("done" if feed_ok else "todo", feed))
-            state, pending = set_label_placeholder(app, version, build, write=False)
-            if not keep_label and state:
-                print("  l10n     %-28s label (%d locales, %d pending)"
-                      % ("done" if pending == 0 else "todo", len(state), pending))
             print("summary  : %d done, %d todo" % (done, todo))
-            if not ok:
+            if not ok or not feed_ok:
                 raise PatchError("current binary does not match the expected state")
             return
 
-        # apply / dry-run / list need a pristine resolvable binary
         m, fields, sites = resolve_for_app(app)
         print("slice    : arm64 at file offset 0x%X" % m.slice_file_off)
         print("fields   : offsets resolved")
-        if mode == "list":
-            for s in sites:
-                print("0x%08X  %-24s -> %-24s %s"
-                      % (s.off, s.old.hex(), s.new.hex(), s.label))
-            return
 
-        # All resolved site bytes must still be pristine before touching the file.
         for s in sites:
             cur = m.slice[s.off:s.off + len(s.old)]
             if cur != s.old:
@@ -1047,20 +944,15 @@ def main():
 
         feed, pubkey = appcast_state(app)
         feed_ok = (feed == feed_url) and (sparkle_key is None or pubkey == sparkle_key)
-        print("  plist    %-28s Sparkle SUFeedURL (%s)"
+        print("  plist    %-28s SUFeedURL (%s)"
               % ("done" if feed_ok else "todo", feed))
-        state, pending = set_label_placeholder(app, version, build, write=False)
-        if not keep_label and state:
-            print("  l10n     %-28s label (%d locales, %d pending)"
-                  % ("done" if pending == 0 else "todo", len(state), pending))
 
-        if mode == "list":
-            return
         if mode == "dry-run":
             print("dry-run  : no change written")
             return
 
-        ensure_backup(app, version, build)
+        entitlements = get_entitlements(app)
+        ensure_backup(app, version, build, entitlements)
         if app_running(app):
             print("WARNING  : the app is running - quit it before continuing")
         data = bytearray(m.raw)
@@ -1070,10 +962,10 @@ def main():
         with open(read_binary(app), "wb") as fh:
             fh.write(data)
         neutralize_appcast(app, feed_url=feed_url, public_key=sparkle_key)
-        if not keep_label:
-            set_label_placeholder(app, version, build, write=True)
-        sign(app)
-        print("done     : ad-hoc signature, no entitlements; relaunch the app")
+        with tempfile.TemporaryDirectory(prefix="glance-patcher-") as td:
+            ent_path = write_entitlements_file(entitlements, td)
+            sign(app, ent_path)
+        print("done     : ad-hoc signature, original entitlements; relaunch the app")
     except PatchError as exc:
         print("ERROR    : %s" % exc, file=sys.stderr)
         sys.exit(1)
