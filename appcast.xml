@@ -6,14 +6,14 @@
     <language>en</language>
     <item>
       <title>5.4.2</title>
-      <pubDate>Tue, 22 Dec 2026 15:17:34 GMT</pubDate>
+      <pubDate>Tue, 22 Dec 2026 15:22:41 GMT</pubDate>
       <sparkle:version>55106</sparkle:version>
       <sparkle:shortVersionString>5.4.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.3</sparkle:minimumSystemVersion>
       <enclosure url="https://github.com/oenderg/glance/releases/download/v5.4.2/Glance-5.4.2.dmg"
-                 length="46992633"
+                 length="46327969"
                  type="application/octet-stream"
-                 sparkle:edSignature="Tfx0pgBsF1kMcH0Lm1mW9qX67OY7+LQ+Ic7VIBdLUllijvITZ06KGzuVYBCVwURSfnELfAyzy+DyBm1W8B1MAQ==" />
+                 sparkle:edSignature="kZ/IdN3/qNp1ZZvPfavLuIP9HwXjGhbUFNj5GKmdNt+JQHrFGJE6Lr2nmMJpcqW8mGmaBgOIsQj2htLJESJLDw==" />
     </item>
   </channel>
 </rss>
