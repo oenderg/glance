@@ -2,7 +2,9 @@ name: sync
 
 # Upstream release watch + build + Sparkle feed.
 # Set repository secrets UPSTREAM_REPO (owner/repo) and
-# SPARKLE_ED_PRIVATE_KEY (Ed25519 PEM used by keys.py).
+# SPARKLE_ED_PRIVATE_KEY (Ed25519 PEM used by keys.py), plus optional
+# SIGNING_P12_BASE64, SIGNING_P12_PASSWORD and SIGN_IDENTITY for stable
+# code-signing identity (falls back to ad-hoc when omitted).
 
 on:
   schedule:
@@ -57,6 +59,39 @@ jobs:
             echo "building v$version"
           fi
 
+      - name: Prepare signing key
+        id: sign
+        if: steps.check.outputs.found == 'true'
+        shell: bash
+        env:
+          P12: ${{ secrets.SIGNING_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$P12" ]; then
+            echo "keychain=" >> "$GITHUB_OUTPUT"
+            echo "identity=" >> "$GITHUB_OUTPUT"
+            echo "ad-hoc signing (no signing certificate configured)"
+            exit 0
+          fi
+          test -n "$SIGN_IDENTITY"
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$P12_PASSWORD" -A >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$keychain"
+          security find-certificate -a -p "$keychain" > "$RUNNER_TEMP/cert.pem"
+          openssl x509 -in "$RUNNER_TEMP/cert.pem" -outform der -out "$RUNNER_TEMP/cert.der"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.der"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+          echo "identity=$SIGN_IDENTITY" >> "$GITHUB_OUTPUT"
+
       - name: Install OpenSSL 3
         if: steps.check.outputs.found == 'true'
         shell: bash
@@ -70,12 +105,17 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ steps.check.outputs.version }}"
-          python3 build.py \
-            --upstream "$UPSTREAM" \
-            --version "$version" \
-            --feed-url "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/appcast.xml" \
-            --download-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/Glance-$version.dmg" \
+          args=(
+            --upstream "$UPSTREAM"
+            --version "$version"
+            --feed-url "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/appcast.xml"
+            --download-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/Glance-$version.dmg"
             --out dist
+          )
+          if [ -n "${{ steps.sign.outputs.identity }}" ]; then
+            args+=(--identity "${{ steps.sign.outputs.identity }}" --keychain "${{ steps.sign.outputs.keychain }}")
+          fi
+          python3 build.py "${args[@]}"
 
       - name: Publish release and appcast
         if: steps.check.outputs.found == 'true'
@@ -94,3 +134,8 @@ jobs:
           git add appcast.xml
           git commit -m "appcast $version" || true
           git push origin HEAD:main
+
+      - name: Remove signing key
+        if: always() && steps.sign.outputs.keychain != ''
+        shell: bash
+        run: security delete-keychain "${{ steps.sign.outputs.keychain }}" || true
