@@ -635,14 +635,38 @@ class Resolver:
     # -- rule: region ------------------------------------------------------
     def resolve_pane(self):
         rule = "region rule"
-        pro = bytes.fromhex(
-            "fc6fbaa9fa6701a9f85f02a9f65703a9f44f04a9fd7b05a9"
-            "fd430191ff8306d1f3030091f50300aa")
-        start = self.expect_one(find_aligned(self.text, pro), rule)
-        # Relative offsets inside the body are identical in 5.3.3 and 5.4.1;
-        # if a future build changes it, re-derive them from the block layout.
+        # locate function by unique literal reference
+        lit = self.m.slice.find(bytes.fromhex(
+            "5374617475733a2050726f204c6963656e73652041637469766174656400"))
+        if lit < 0:
+            raise PatchError("%s: anchor literal not found" % rule)
+        lit_va = self.m.va(lit)
+        page = lit_va & ~0xFFF
+        refs = []
+        for o in range(0, self.tsize - 8, 4):
+            w = u32(self.text, o)
+            if (w & 0x9F000000) != 0x90000000:
+                continue
+            if adrp_target(w, self.m.va(self.toff + o)) != page:
+                continue
+            w2 = u32(self.text, o + 4)
+            if (w2 & 0xFF800000) != 0x91000000:
+                continue
+            imm = (w2 >> 10) & 0xFFF
+            if (w2 >> 22) & 1:
+                imm <<= 12
+            if page + imm == lit_va:
+                refs.append(o)
+        ref = self.expect_one(refs, rule)
+        pro_head = bytes.fromhex(
+            "fc6fbaa9fa6701a9f85f02a9f65703a9f44f04a9fd7b05a9fd430191")
+        pro_hits = find_aligned(self.text, pro_head)
+        starts = [h for h in pro_hits if h < ref]
+        if not starts:
+            raise PatchError("%s: prologue not found" % rule)
+        start = starts[-1]
         # rel offset from body start, expected original bytes, new bytes, label
-        sites = [
+        legacy_sites = [
             (0x480, "56290036", "1f2003d5", "region: entry 1 -> nop"),
             (0x564, "fc0300aa", "3c0080d2", "region: branch 1 -> 1"),
             (0x834, "fc0300aa", "3c0080d2", "region: branch 2 -> 1"),
@@ -655,6 +679,21 @@ class Resolver:
             (0x1a2c, "fc0f0037", "1f2003d5", "region: entry 6 -> nop"),
             (0x1b80, "5c050036", "1f2003d5", "region: entry 7 -> nop"),
         ]
+        current_sites = [
+            (0x2cc, "60140036", "a3000014", "region: entry 1 -> active"),
+            (0x7a4, "da0e0037", "be010014", "region: branch 1 -> active"),
+            (0x8f8, "3a040036", "69010014", "region: branch 2 -> active"),
+            (0x10f0, "7c0f0037", "1f2003d5", "region: entry 2 -> nop"),
+            (0x1244, "dc040036", "1f2003d5", "region: entry 3 -> nop"),
+        ]
+        if self.text[start + legacy_sites[0][0]:start + legacy_sites[0][0] + 4] \
+                == bytes.fromhex(legacy_sites[0][1]):
+            sites = legacy_sites
+        elif self.text[start + current_sites[0][0]:start + current_sites[0][0] + 4] \
+                == bytes.fromhex(current_sites[0][1]):
+            sites = current_sites
+        else:
+            raise PatchError("%s: layout not recognised" % rule)
         for rel, old_hex, new_hex, label in sites:
             o = start + rel
             cur = self.text[o:o + 4]
@@ -667,13 +706,15 @@ class Resolver:
         if self.verdict_off is None:
             raise PatchError("%s: entry helper offset not resolved yet" % rule)
         verdict_va = self.m.va(self.verdict_off)
+        next_hits = [h for h in pro_hits if h > start]
+        end = next_hits[0] if next_hits else min(self.tsize, start + 0x2160)
         verdict_calls = 0
-        for rel in range(0, min(0x2160, self.tsize - start), 4):
-            w = u32(self.text, start + rel)
-            if is_bl(w) and bl_target(w, self.m.va(self.toff + start + rel)) == verdict_va:
+        for o in range(start, end, 4):
+            w = u32(self.text, o)
+            if is_bl(w) and bl_target(w, self.m.va(self.toff + o)) == verdict_va:
                 verdict_calls += 1
-        if verdict_calls < 10:
-            raise PatchError("%s: only %d helper calls in body (expected >= 10)"
+        if verdict_calls < 6:
+            raise PatchError("%s: only %d helper calls in body (expected >= 6)"
                              % (rule, verdict_calls))
 
     def resolve_capsule(self):
