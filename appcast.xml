@@ -5,15 +5,15 @@
     <description>Automated macOS builds.</description>
     <language>en</language>
     <item>
-      <title>5.4.2</title>
-      <pubDate>Tue, 22 Dec 2026 15:22:41 GMT</pubDate>
-      <sparkle:version>55106</sparkle:version>
-      <sparkle:shortVersionString>5.4.2</sparkle:shortVersionString>
+      <title>5.4.3</title>
+      <pubDate>Thu, 31 Dec 2026 11:30:34 GMT</pubDate>
+      <sparkle:version>55140</sparkle:version>
+      <sparkle:shortVersionString>5.4.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.3</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/oenderg/glance/releases/download/v5.4.2/Glance-5.4.2.dmg"
-                 length="46327969"
+      <enclosure url="https://github.com/oenderg/glance/releases/download/v5.4.3/Glance-5.4.3.dmg"
+                 length="46504707"
                  type="application/octet-stream"
-                 sparkle:edSignature="kZ/IdN3/qNp1ZZvPfavLuIP9HwXjGhbUFNj5GKmdNt+JQHrFGJE6Lr2nmMJpcqW8mGmaBgOIsQj2htLJESJLDw==" />
+                 sparkle:edSignature="QXHNE7f5qU1JQXtZiChD7KRHw8/lx8S8mY3x5ibWgvYfSYN5bRYv1rq64lOf0HBWeImXRbsJqqTWE112VHDBDg==" />
     </item>
   </channel>
 </rss>
